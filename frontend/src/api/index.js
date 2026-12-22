@@ -24,7 +24,11 @@ api.interceptors.response.use(
   (error) => {
     if (error.response?.status === 401) {
       localStorage.removeItem('token');
-      window.location.href = '/login';
+      const isLoginRequest = error.config?.url?.includes('/auth/login');
+      const isAuthPage = ['/login', '/register'].includes(window.location.pathname);
+      if (!isLoginRequest && !isAuthPage) {
+        window.location.href = '/login';
+      }
     }
     return Promise.reject(error);
   }

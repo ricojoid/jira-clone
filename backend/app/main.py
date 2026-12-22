@@ -21,20 +21,37 @@ app = FastAPI(
 app.mount("/uploads", StaticFiles(directory="uploads"), name="uploads")
 
 # CORS
+allowed_origins = [
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+    "http://localhost:3000",
+    "http://127.0.0.1:3000",
+    "http://localhost:8000",
+]
+for origin in [settings.FRONTEND_URL, *settings.CORS_ORIGINS.split(",")]:
+    origin = origin.strip().rstrip("/")
+    if origin and origin not in allowed_origins:
+        allowed_origins.append(origin)
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "http://localhost:5173",
-        "http://127.0.0.1:5173",
-        "http://localhost:3000",
-        "http://127.0.0.1:3000",
-        "http://localhost:8000",
-    ],
-    allow_origin_regex=r"https?://.*",
+    allow_origins=allowed_origins,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.middleware("http")
+async def add_security_headers(request, call_next):
+    response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+    if request.url.path.startswith("/uploads/"):
+        response.headers["Content-Security-Policy"] = "default-src 'none'; sandbox"
+    return response
 
 
 def _auto_migrate_and_seed():
@@ -122,19 +139,24 @@ def _auto_migrate_and_seed():
             for b in boards:
                 has_cancelled = db.query(BoardColumn).filter(
                     BoardColumn.board_id == b.id,
-                    (BoardColumn.name == "Cancelled") | (BoardColumn.status == "cancelled")
+                    BoardColumn.name == "Cancelled",
                 ).first()
                 if not has_cancelled:
                     max_pos = db.query(BoardColumn.position).filter(BoardColumn.board_id == b.id).order_by(BoardColumn.position.desc()).first()
                     new_pos = (max_pos[0] + 1) if max_pos else 7
-                    col = BoardColumn(board_id=b.id, name="Cancelled", position=new_pos, color="#ef4444", status="cancelled")
+                    col = BoardColumn(board_id=b.id, name="Cancelled", position=new_pos, color="#ef4444")
                     db.add(col)
             db.commit()
             db.close()
     except Exception as e:
         print("Auto-migration warning:", e)
 
+    if not settings.INITIAL_ADMIN_PASSWORD:
+        return
+
     try:
+        from app.models.user import User
+        from app.core.security import get_password_hash
         db = SessionLocal()
         admin_user = db.query(User).filter((User.username == "admin") | (User.email == "admin@projira.com")).first()
         if not admin_user:
@@ -143,12 +165,12 @@ def _auto_migrate_and_seed():
                 username="admin",
                 full_name="System Super Admin",
                 role="super_admin",
-                hashed_password=get_password_hash("admin123"),
+                hashed_password=get_password_hash(settings.INITIAL_ADMIN_PASSWORD),
                 is_active=True,
             )
             db.add(new_admin)
             db.commit()
-            print("Auto-seeded initial Super Admin account: admin / admin123")
+            print("Auto-seeded initial Super Admin account: admin")
         db.close()
     except Exception as e:
         print("Auto-seed warning:", e)

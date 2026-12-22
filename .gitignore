@@ -5,6 +5,7 @@ frontend/dist-ssr/
 frontend/*.local
 
 # Python / Backend
+.env
 backend/.env
 backend/__pycache__/
 backend/**/*.py[cod]

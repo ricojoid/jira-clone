@@ -200,12 +200,13 @@ export const IssueCardContent = forwardRef(function IssueCardContent(
 });
 
 export default function IssueCard({ issue, onIssueClick }) {
-  if (!issue) return null;
-  const issueId = issue.id || issue._id;
+  const issueId = issue?.id || issue?._id;
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
     id: issueId,
     data: { type: 'issue', issue },
   });
+
+  if (!issue) return null;
 
   const style = {
     transform: CSS.Transform.toString(transform),

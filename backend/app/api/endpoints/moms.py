@@ -4,7 +4,7 @@ from sqlalchemy.orm import Session
 from typing import List, Optional
 
 from app.core.database import get_db
-from app.core.security import get_current_user, is_istd
+from app.core.security import get_current_user, is_istd, require_project_access, validate_upload_url
 from app.models.user import User
 from app.models.project import Project, ProjectMember
 from app.models.mom import Mom
@@ -37,8 +37,11 @@ def _can_edit_or_delete_mom(mom: Mom, current_user: User, db: Session) -> bool:
         return mom.created_by_id == current_user.id
 
     user_role = (getattr(current_user, "role", "") or "").lower()
-    if user_role in ["super_admin", "super admin", "admin", "pm"]:
+    if user_role in ["super_admin", "super admin", "admin"]:
         return True
+    # Global PM: only within projects they own or are a member of
+    if user_role == "pm":
+        return _can_view_mom(mom, current_user, db)
 
     # Check if user is project owner
     project = db.query(Project).filter(Project.id == mom.project_id).first()
@@ -216,6 +219,8 @@ def create_mom(
                 status_code=403, detail="Cannot create MoM for project you are not member of"
             )
 
+    validate_upload_url(data.attachment_url)
+
     mom = Mom(
         project_id=data.project_id,
         created_by_id=current_user.id,
@@ -256,6 +261,13 @@ def update_mom(
         )
 
     update_dict = data.model_dump(exclude_unset=True)
+
+    if "project_id" in update_dict and update_dict["project_id"] != mom.project_id:
+        target_project = db.query(Project).filter(Project.id == update_dict["project_id"]).first()
+        if not target_project:
+            raise HTTPException(status_code=404, detail="Project not found")
+        require_project_access(current_user, target_project, db)
+    validate_upload_url(update_dict.get("attachment_url"))
 
     # If attachment removed or changed, clean up old file if needed
     if "attachment_url" in update_dict:

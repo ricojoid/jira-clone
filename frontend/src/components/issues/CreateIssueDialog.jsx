@@ -51,7 +51,7 @@ export default function CreateIssueDialog({ open, onClose, projectId, onCreated,
       try {
         const [membersRes, sprintsRes, projRes] = await Promise.all([
           projectApi.listMembers(projectId).catch(() => ({ data: [] })),
-          sprintApi.listByProject(projectId),
+          sprintApi.listByProject(projectId).catch(() => ({ data: [] })),
           projectApi.get(projectId).catch(() => ({ data: null })),
         ]);
         const projectMembers = (membersRes.data || []).map((m) => m.user || m);

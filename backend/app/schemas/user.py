@@ -13,7 +13,7 @@ class UserBase(BaseModel):
 
 class UserCreate(UserBase):
     password: str
-    role: Optional[str] = "pm"
+    role: Optional[str] = "member"
 
 
 class UserUpdate(BaseModel):

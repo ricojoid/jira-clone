@@ -2,11 +2,16 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 from typing import List
 from app.core.database import get_db
-from app.core.security import get_current_user, is_istd
+from app.core.security import get_current_user, require_project_access, require_project_manager
 from app.models.user import User
 from app.models.project import Project, ProjectMember
 from app.models.board import Board, BoardColumn
 from app.models.sprint import Sprint
+from app.models.issue import Issue, Comment
+from app.models.mom import Mom
+from app.models.agenda import Agenda
+from app.models.notification import Notification
+from app.api.endpoints.moms import _remove_attachment_file
 from app.schemas.project import (
     ProjectCreate,
     ProjectResponse,
@@ -129,17 +134,7 @@ def get_project(
     project = db.query(Project).filter(Project.id == project_id).first()
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
-    if is_istd(current_user) and project.owner_id != current_user.id:
-        is_member = (
-            db.query(ProjectMember)
-            .filter(
-                ProjectMember.project_id == project_id,
-                ProjectMember.user_id == current_user.id,
-            )
-            .first()
-        )
-        if not is_member:
-            raise HTTPException(status_code=403, detail="Anda tidak memiliki akses ke project ini")
+    require_project_access(current_user, project, db)
     return project
 
 
@@ -179,9 +174,26 @@ def delete_project(
     if not is_super_admin and project.owner_id != current_user.id:
         raise HTTPException(status_code=403, detail="Not authorized to delete this project")
 
-    # Safely delete associated boards, sprints, issues, members if needed
+    # Remove records that reference the project/issues but are not covered by ORM cascades
+    issue_ids = db.query(Issue.id).filter(Issue.project_id == project_id)
+    moms = db.query(Mom).filter(Mom.project_id == project_id).all()
+    attachment_urls = [m.attachment_url for m in moms] + [
+        url for (url,) in db.query(Comment.attachment_url).filter(Comment.issue_id.in_(issue_ids)).all()
+    ]
+    db.query(Notification).filter(Notification.issue_id.in_(issue_ids)).delete(synchronize_session=False)
+    db.query(Issue).filter(Issue.parent_id.in_(issue_ids)).update(
+        {Issue.parent_id: None}, synchronize_session=False
+    )
+    for mom in moms:
+        db.delete(mom)
+    for agenda in db.query(Agenda).filter(Agenda.project_id == project_id).all():
+        db.delete(agenda)  # also clears agenda_pics
+
     db.delete(project)
     db.commit()
+
+    for url in attachment_urls:
+        _remove_attachment_file(url)
 
 
 # --- Members ---
@@ -194,6 +206,7 @@ def list_members(
     project = db.query(Project).filter(Project.id == project_id).first()
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
+    require_project_access(current_user, project, db)
 
     members = (
         db.query(ProjectMember)
@@ -229,6 +242,13 @@ def add_member(
     project = db.query(Project).filter(Project.id == project_id).first()
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
+    require_project_manager(current_user, project, db)
+
+    role = (member_data.role or "member").lower()
+    if role not in ("admin", "pm", "member", "viewer"):
+        raise HTTPException(status_code=400, detail="Invalid member role")
+    if not db.query(User).filter(User.id == member_data.user_id).first():
+        raise HTTPException(status_code=404, detail="User not found")
 
     existing = (
         db.query(ProjectMember)
@@ -244,7 +264,7 @@ def add_member(
     member = ProjectMember(
         project_id=project_id,
         user_id=member_data.user_id,
-        role=member_data.role,
+        role=role,
     )
     db.add(member)
     db.commit()
@@ -259,6 +279,13 @@ def remove_member(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    project = db.query(Project).filter(Project.id == project_id).first()
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+    require_project_manager(current_user, project, db)
+    if user_id == project.owner_id:
+        raise HTTPException(status_code=400, detail="Project owner cannot be removed")
+
     member = (
         db.query(ProjectMember)
         .filter(

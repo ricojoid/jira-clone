@@ -10,6 +10,12 @@ router = APIRouter(prefix="/upload", tags=["Upload"])
 UPLOAD_DIR = os.path.join(os.getcwd(), "uploads")
 os.makedirs(UPLOAD_DIR, exist_ok=True)
 
+ALLOWED_EXTENSIONS = {
+    ".png", ".jpg", ".jpeg", ".gif", ".webp",
+    ".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx",
+    ".txt", ".csv", ".zip",
+}
+
 
 def _generate_safe_filename(filename: str) -> str:
     original_basename = os.path.basename(filename or "file")
@@ -39,8 +45,13 @@ async def upload_file(
     if not file:
         raise HTTPException(status_code=400, detail="No file provided")
 
+    if os.path.splitext(file.filename or "")[1].lower() not in ALLOWED_EXTENSIONS:
+        raise HTTPException(status_code=400, detail="File type is not allowed")
+
     # Read content & check size limit (e.g. 15MB max)
     content = await file.read()
+    if len(content) == 0:
+        raise HTTPException(status_code=400, detail="File is empty")
     if len(content) > 15 * 1024 * 1024:
         raise HTTPException(
             status_code=400, detail="File size exceeds maximum limit of 15MB"

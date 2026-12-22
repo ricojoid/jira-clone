@@ -2,9 +2,10 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 from typing import List
 from app.core.database import get_db
-from app.core.security import get_current_user
+from app.core.security import get_current_user, require_project_access, require_project_manager
 from app.models.user import User
 from app.models.board import Board, BoardColumn
+from app.models.project import Project
 from app.schemas.board import (
     BoardCreate,
     BoardResponse,
@@ -21,6 +22,10 @@ def list_boards(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    project = db.query(Project).filter(Project.id == project_id).first()
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+    require_project_access(current_user, project, db)
     boards = db.query(Board).filter(Board.project_id == project_id).all()
     return boards
 
@@ -34,6 +39,7 @@ def get_board(
     board = db.query(Board).filter(Board.id == board_id).first()
     if not board:
         raise HTTPException(status_code=404, detail="Board not found")
+    require_project_access(current_user, board.project, db)
     return board
 
 
@@ -47,6 +53,7 @@ def add_column(
     board = db.query(Board).filter(Board.id == board_id).first()
     if not board:
         raise HTTPException(status_code=404, detail="Board not found")
+    require_project_manager(current_user, board.project, db)
 
     column = BoardColumn(board_id=board_id, **column_data.model_dump())
     db.add(column)
@@ -64,5 +71,6 @@ def delete_column(
     column = db.query(BoardColumn).filter(BoardColumn.id == column_id).first()
     if not column:
         raise HTTPException(status_code=404, detail="Column not found")
+    require_project_manager(current_user, column.board.project, db)
     db.delete(column)
     db.commit()

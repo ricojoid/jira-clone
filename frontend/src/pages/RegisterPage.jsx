@@ -18,7 +18,7 @@ export default function RegisterPage() {
     fullName: '',
     username: '',
     email: '',
-    role: 'pm',
+    role: 'member',
     password: '',
     confirmPassword: '',
   });
@@ -95,7 +95,7 @@ export default function RegisterPage() {
       navigate('/dashboard');
     } catch (err) {
       toast.error(
-        err?.response?.data?.message || err?.message || 'Pendaftaran gagal. Silakan coba lagi.'
+        err?.response?.data?.detail || err?.response?.data?.message || err?.message || 'Pendaftaran gagal. Silakan coba lagi.'
       );
     } finally {
       setLoading(false);
@@ -205,7 +205,6 @@ export default function RegisterPage() {
             <div className="form-group">
               <label className="form-label" style={{ fontWeight: 700, fontSize: '0.8rem' }}>Initial Role</label>
               <select className="form-select" name="role" value={formData.role} onChange={handleChange} style={{ height: 38, fontSize: '0.85rem' }}>
-                <option value="pm">Project Manager (PM) - Full Access</option>
                 <option value="member">Team Member</option>
               </select>
             </div>

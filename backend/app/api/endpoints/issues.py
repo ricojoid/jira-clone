@@ -5,10 +5,19 @@ from sqlalchemy import or_, func
 from sqlalchemy.orm import Session, joinedload
 from typing import List, Optional
 from app.core.database import get_db
-from app.core.security import get_current_user, is_istd
+from app.core.security import (
+    get_current_user,
+    has_project_access as _has_project_access,
+    is_istd,
+    require_not_istd,
+    require_project_access,
+    require_project_manager,
+    validate_upload_url,
+)
 from app.models.user import User
 from app.models.project import Project
 from app.models.issue import Issue, Label, Comment
+from app.models.sprint import Sprint
 from app.schemas.issue import (
     IssueCreate,
     IssueResponse,
@@ -51,24 +60,29 @@ def _is_pm_or_admin_or_owner(user: User, project: Optional[Project] = None) -> b
     return False
 
 
-def _has_project_access(user: User, project: Optional[Project], db: Session) -> bool:
-    if not project:
-        return False
-    user_role = (getattr(user, "role", "") or "").lower()
-    if user_role in ["super_admin", "super admin", "superadmin", "admin"]:
-        return True
-    if project.owner_id == user.id:
-        return True
-    from app.models.project import ProjectMember
-    member = (
-        db.query(ProjectMember)
-        .filter(
-            ProjectMember.project_id == project.id,
-            ProjectMember.user_id == user.id,
-        )
-        .first()
-    )
-    return member is not None
+def _validate_sprint_and_parent(
+    db: Session,
+    project_id: int,
+    sprint_id: Optional[int],
+    parent_id: Optional[int],
+    issue_id: Optional[int] = None,
+):
+    if sprint_id is not None:
+        sprint = db.query(Sprint).filter(Sprint.id == sprint_id).first()
+        if not sprint or sprint.project_id != project_id:
+            raise HTTPException(status_code=400, detail="Sprint tidak valid untuk project ini")
+
+    if parent_id is not None:
+        parent = db.query(Issue).filter(Issue.id == parent_id).first()
+        if not parent or parent.project_id != project_id:
+            raise HTTPException(status_code=400, detail="Parent issue tidak valid")
+        # Walk up the ancestors: the issue itself must not be among them
+        seen = set()
+        while parent and parent.id not in seen:
+            if parent.id == issue_id:
+                raise HTTPException(status_code=400, detail="Parent issue membentuk siklus")
+            seen.add(parent.id)
+            parent = parent.parent
 
 
 def _ensure_istd_owns_issue(user: User, issue: Issue, action: str = "mengubah"):
@@ -164,6 +178,7 @@ def get_backlog(
     db: Session = Depends(get_db),
 ):
     """Get issues not assigned to any sprint (backlog)"""
+    require_not_istd(current_user)
     project = db.query(Project).filter(Project.id == project_id).first()
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
@@ -328,18 +343,14 @@ def create_issue(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    if is_istd(current_user):
-        project = db.query(Project).filter(Project.id == issue_data.project_id).first()
-        if not _has_project_access(current_user, project, db):
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Anda tidak memiliki akses ke project ini",
-            )
-        if issue_data.parent_id:
-            parent = db.query(Issue).filter(Issue.id == issue_data.parent_id).first()
-            if not parent or parent.project_id != issue_data.project_id:
-                raise HTTPException(status_code=400, detail="Parent issue tidak valid")
-            _ensure_istd_owns_issue(current_user, parent, "menambah subtask ke")
+    project = db.query(Project).filter(Project.id == issue_data.project_id).first()
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+    require_project_access(current_user, project, db)
+    _validate_sprint_and_parent(db, project.id, issue_data.sprint_id, issue_data.parent_id)
+    if is_istd(current_user) and issue_data.parent_id:
+        parent = db.query(Issue).filter(Issue.id == issue_data.parent_id).first()
+        _ensure_istd_owns_issue(current_user, parent, "menambah subtask ke")
 
     issue_key = _generate_issue_key(db, issue_data.project_id)
     target_status = issue_data.status or "todo"
@@ -371,7 +382,7 @@ def create_issue(
     )
 
     if label_ids:
-        labels = db.query(Label).filter(Label.id.in_(label_ids)).all()
+        labels = db.query(Label).filter(Label.id.in_(label_ids), Label.project_id == project.id).all()
         issue.labels = labels
 
     db.add(issue)
@@ -395,9 +406,24 @@ def update_issue(
     if not issue:
         raise HTTPException(status_code=404, detail="Issue not found")
 
+    require_project_access(current_user, issue.project, db)
     _ensure_istd_owns_issue(current_user, issue, "mengubah")
 
     update_data = issue_data.model_dump(exclude_unset=True)
+
+    if (
+        "reporter_id" in update_data
+        and update_data["reporter_id"] != issue.reporter_id
+        and not _is_pm_or_admin_or_owner(current_user, issue.project)
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Hanya PM, owner, atau Admin yang dapat mengubah reporter",
+        )
+
+    _validate_sprint_and_parent(
+        db, issue.project_id, update_data.get("sprint_id"), update_data.get("parent_id"), issue.id
+    )
 
     # Permission check for moving/changing card status
     if "status" in update_data and update_data["status"] != issue.status:
@@ -415,7 +441,7 @@ def update_issue(
     # Handle labels separately
     label_ids = update_data.pop("label_ids", None)
     if label_ids is not None:
-        labels = db.query(Label).filter(Label.id.in_(label_ids)).all()
+        labels = db.query(Label).filter(Label.id.in_(label_ids), Label.project_id == issue.project_id).all()
         issue.labels = labels
 
     old_assignee_id = issue.assignee_id
@@ -445,6 +471,7 @@ def move_issue(
     if not issue:
         raise HTTPException(status_code=404, detail="Issue not found")
 
+    require_project_access(current_user, issue.project, db)
     _ensure_istd_owns_issue(current_user, issue, "memindahkan")
 
     user_role = (getattr(current_user, 'role', '') or '').lower()
@@ -541,6 +568,7 @@ def delete_issue(
     if not issue:
         raise HTTPException(status_code=404, detail="Issue not found")
 
+    require_project_access(current_user, issue.project, db)
     _ensure_istd_owns_issue(current_user, issue, "menghapus")
 
     user_role = (getattr(current_user, "role", "") or "").lower()
@@ -566,6 +594,11 @@ def list_comments(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    issue = db.query(Issue).filter(Issue.id == issue_id).first()
+    if not issue:
+        raise HTTPException(status_code=404, detail="Issue not found")
+    require_project_access(current_user, issue.project, db)
+
     return (
         db.query(Comment)
         .filter(Comment.issue_id == issue_id)
@@ -584,6 +617,9 @@ def add_comment(
     issue = db.query(Issue).filter(Issue.id == issue_id).first()
     if not issue:
         raise HTTPException(status_code=404, detail="Issue not found")
+
+    require_project_access(current_user, issue.project, db)
+    validate_upload_url(comment_data.attachment_url)
 
     comment = Comment(
         content=comment_data.content,
@@ -610,6 +646,7 @@ def delete_comment(
     comment = db.query(Comment).filter(Comment.id == comment_id).first()
     if not comment:
         raise HTTPException(status_code=404, detail="Comment not found")
+    require_project_access(current_user, comment.issue.project, db)
 
     user_role = (getattr(current_user, "role", "") or "").lower()
     is_admin_or_pm = user_role in ["super_admin", "super admin", "superadmin", "admin", "pm", "project_manager"]
@@ -629,6 +666,10 @@ def list_labels(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    project = db.query(Project).filter(Project.id == project_id).first()
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+    require_project_access(current_user, project, db)
     return db.query(Label).filter(Label.project_id == project_id).all()
 
 
@@ -638,6 +679,11 @@ def create_label(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    require_not_istd(current_user)
+    project = db.query(Project).filter(Project.id == label_data.project_id).first()
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+    require_project_access(current_user, project, db)
     label = Label(**label_data.model_dump())
     db.add(label)
     db.commit()
@@ -651,8 +697,10 @@ def delete_label(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    require_not_istd(current_user)
     label = db.query(Label).filter(Label.id == label_id).first()
     if not label:
         raise HTTPException(status_code=404, detail="Label not found")
+    require_project_manager(current_user, label.project, db)
     db.delete(label)
     db.commit()

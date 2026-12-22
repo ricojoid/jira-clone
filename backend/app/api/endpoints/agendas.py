@@ -5,7 +5,7 @@ from typing import List, Optional
 from datetime import date
 
 from app.core.database import get_db
-from app.core.security import get_current_user
+from app.core.security import get_current_user, require_not_istd
 from app.models.user import User
 from app.models.project import Project, ProjectMember
 from app.models.agenda import Agenda
@@ -18,8 +18,11 @@ router = APIRouter(prefix="/agendas", tags=["Agendas & Calendar"])
 
 def _can_edit_or_delete_agenda(agenda: Agenda, current_user: User, db: Session) -> bool:
     user_role = (getattr(current_user, "role", "") or "").lower()
-    if user_role in ["super_admin", "super admin", "admin", "pm"]:
+    if user_role in ["super_admin", "super admin", "admin"]:
         return True
+    # Global PM: only within projects they own or are a member of
+    if user_role == "pm":
+        return _can_view_agenda(agenda, current_user, db)
 
     # Check if user is project owner
     project = db.query(Project).filter(Project.id == agenda.project_id).first()
@@ -217,6 +220,7 @@ def list_agendas(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    require_not_istd(current_user)
     user_role = (getattr(current_user, "role", "") or "").lower()
     is_admin = user_role in ["super_admin", "super admin", "admin"]
 
@@ -278,6 +282,7 @@ def get_agenda(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    require_not_istd(current_user)
     agenda = db.query(Agenda).filter(Agenda.id == agenda_id).first()
     if not agenda:
         raise HTTPException(status_code=404, detail="Agenda not found")
@@ -294,6 +299,7 @@ def create_agenda(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    require_not_istd(current_user)
     if data.event_date < date.today():
         raise HTTPException(
             status_code=400,
@@ -372,6 +378,7 @@ def update_agenda(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    require_not_istd(current_user)
     agenda = db.query(Agenda).filter(Agenda.id == agenda_id).first()
     if not agenda:
         raise HTTPException(status_code=404, detail="Agenda not found")
@@ -435,6 +442,7 @@ def update_agenda(
 
     # Remove special fields from general attribute setting
     update_dict.pop("pic_ids", None)
+    update_dict.pop("pic_id", None)
 
     for field, value in update_dict.items():
         setattr(agenda, field, value)
@@ -456,6 +464,7 @@ def delete_agenda(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    require_not_istd(current_user)
     agenda = db.query(Agenda).filter(Agenda.id == agenda_id).first()
     if not agenda:
         raise HTTPException(status_code=404, detail="Agenda not found")

@@ -6,12 +6,14 @@ services:
     container_name: jira_backend
     restart: always
     environment:
-      - DATABASE_SERVER=43.157.212.14
-      - DATABASE_NAME=jira_clone
-      - DATABASE_USER=sa
-      - DATABASE_PASSWORD=PasswordKamu123!
-      - SECRET_KEY=your-super-secret-key-change-this-in-production
-      - FRONTEND_URL=http://localhost
+      - DATABASE_SERVER=${DATABASE_SERVER:?set DATABASE_SERVER in .env}
+      - DATABASE_NAME=${DATABASE_NAME:-jira_clone}
+      - DATABASE_USER=${DATABASE_USER:?set DATABASE_USER in .env}
+      - DATABASE_PASSWORD=${DATABASE_PASSWORD:?set DATABASE_PASSWORD in .env}
+      - SECRET_KEY=${SECRET_KEY:?set SECRET_KEY in .env}
+      - FRONTEND_URL=${FRONTEND_URL:-http://localhost}
+      - CORS_ORIGINS=${CORS_ORIGINS:-}
+      - INITIAL_ADMIN_PASSWORD=${INITIAL_ADMIN_PASSWORD:-}
     ports:
       - "8000:8000"
     volumes:

@@ -256,9 +256,12 @@ export default function IssuesPage() {
     priorityFilter,
     typeFilter,
     assigneeFilter,
+    raisedByFilter,
     sprintFilter,
     filterDueDateFrom,
     filterDueDateTo,
+    filterRaisedDateFrom,
+    filterRaisedDateTo,
     sortBy,
     sortDir,
   ]);

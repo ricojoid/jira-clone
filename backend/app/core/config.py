@@ -18,6 +18,10 @@ class Settings(BaseSettings):
 
     # CORS
     FRONTEND_URL: str = "http://localhost:5173"
+    CORS_ORIGINS: str = ""  # extra allowed origins, comma-separated
+
+    # Initial Super Admin is only seeded when this is set
+    INITIAL_ADMIN_PASSWORD: Optional[str] = None
 
     @property
     def DATABASE_URL(self) -> str:

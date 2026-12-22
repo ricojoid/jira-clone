@@ -3,7 +3,7 @@ from sqlalchemy.orm import Session
 from typing import List
 
 from app.core.database import get_db
-from app.core.security import get_current_user
+from app.core.security import get_current_user, require_not_istd
 from app.models.user import User
 from app.models.todo import Todo
 from app.schemas.todo import TodoCreate, TodoUpdate, TodoResponse
@@ -29,6 +29,7 @@ def list_todos(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    require_not_istd(current_user)
     return (
         db.query(Todo)
         .filter(Todo.user_id == current_user.id)
@@ -43,6 +44,7 @@ def create_todo(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    require_not_istd(current_user)
     title = data.title.strip()
     if not title:
         raise HTTPException(status_code=400, detail="Title cannot be empty")
@@ -61,6 +63,7 @@ def update_todo(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    require_not_istd(current_user)
     todo = _get_own_todo(todo_id, current_user, db)
 
     if data.title is not None:
@@ -85,6 +88,7 @@ def delete_todo(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    require_not_istd(current_user)
     todo = _get_own_todo(todo_id, current_user, db)
     db.delete(todo)
     db.commit()

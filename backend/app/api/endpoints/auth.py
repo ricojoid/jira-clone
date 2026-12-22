@@ -1,3 +1,4 @@
+import re
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 from app.core.database import get_db
@@ -22,16 +23,23 @@ router = APIRouter(prefix="/auth", tags=["Authentication"])
 
 @router.post("/register", response_model=UserResponse, status_code=status.HTTP_201_CREATED)
 def register(user_data: UserCreate, db: Session = Depends(get_db)):
-    if db.query(User).filter(User.email == user_data.email).first():
+    email = (user_data.email or "").strip()
+    username = user_data.username.strip()
+    if not email or not username:
+        raise HTTPException(status_code=400, detail="Email and username are required")
+    if len(user_data.password.strip()) < 6:
+        raise HTTPException(status_code=400, detail="Password must be at least 6 characters")
+
+    if db.query(User).filter(User.email == email).first():
         raise HTTPException(status_code=400, detail="Email already registered")
-    if db.query(User).filter(User.username == user_data.username).first():
+    if db.query(User).filter(User.username == username).first():
         raise HTTPException(status_code=400, detail="Username already taken")
 
     user = User(
-        email=user_data.email,
-        username=user_data.username,
+        email=email,
+        username=username,
         full_name=user_data.full_name,
-        role=user_data.role or "member",
+        role="member",  # never trust the client; roles are assigned by Super Admin
         hashed_password=get_password_hash(user_data.password),
     )
     db.add(user)
@@ -58,6 +66,8 @@ def login(login_data: LoginRequest, db: Session = Depends(get_db)):
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Incorrect username/email or password",
         )
+    if not user.is_active:
+        raise HTTPException(status_code=403, detail="Account is inactive")
     access_token = create_access_token(data={"sub": str(user.id)})
     return {"access_token": access_token, "token_type": "bearer"}
 
@@ -73,6 +83,11 @@ def update_me(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    if user_data.avatar_url and (
+        ".." in user_data.avatar_url
+        or not re.fullmatch(rf"/uploads/avatars/avatar_{current_user.id}_[\w.\-]+", user_data.avatar_url)
+    ):
+        raise HTTPException(status_code=400, detail="Invalid avatar_url")
     if user_data.full_name is not None:
         current_user.full_name = user_data.full_name
     if user_data.avatar_url is not None:
@@ -91,6 +106,8 @@ def change_password(
 ):
     if not verify_password(data.current_password, current_user.hashed_password):
         raise HTTPException(status_code=400, detail="Current password is incorrect")
+    if len(data.new_password.strip()) < 6:
+        raise HTTPException(status_code=400, detail="New password must be at least 6 characters")
     current_user.hashed_password = get_password_hash(data.new_password)
     db.commit()
     return {"message": "Password changed successfully"}

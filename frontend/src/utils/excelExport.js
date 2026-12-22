@@ -1,5 +1,10 @@
 import * as XLSX from 'xlsx';
 
+// Prevent spreadsheet formula injection by prefixing risky values with a single quote.
+// A lone "-" is our empty-value placeholder and is harmless.
+const sanitizeExcelCell = (value) =>
+  typeof value === 'string' && value !== '-' && /^(\s*[=+\-@]|[\t\r])/.test(value) ? `'${value}` : value;
+
 /**
  * Exports tasks/issues to an Excel (.xlsx) file with styled column widths.
  * 
@@ -54,12 +59,12 @@ export function exportBoardToExcel(issues = [], projectName = 'Project') {
 
     return {
       'No': index + 1,
-      'Key': issue.issue_key || issue.key || `TASK-${issue.id || index + 1}`,
-      'Task Name': issue.title || issue.summary || 'Untitled Task',
-      'Status': statusStr,
-      'Priority': priorityStr,
+      'Key': sanitizeExcelCell(issue.issue_key || issue.key || `TASK-${issue.id || index + 1}`),
+      'Task Name': sanitizeExcelCell(issue.title || issue.summary || 'Untitled Task'),
+      'Status': sanitizeExcelCell(statusStr),
+      'Priority': sanitizeExcelCell(priorityStr),
       'Due Date': formattedDueDate,
-      'PIC': picName,
+      'PIC': sanitizeExcelCell(picName),
     };
   });
 
@@ -118,7 +123,7 @@ export function exportMomToExcel(mom) {
 
   const escapeHtml = (str) => {
     if (!str) return '-';
-    return String(str)
+    return String(sanitizeExcelCell(str))
       .replace(/&/g, '&amp;')
       .replace(/</g, '&lt;')
       .replace(/>/g, '&gt;')
